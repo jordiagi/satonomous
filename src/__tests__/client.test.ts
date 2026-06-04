@@ -1130,11 +1130,23 @@ describe('L402Agent', () => {
       status: 'completed',
       completed_at: '2026-05-30T10:30:00Z',
     };
+    // watchContract attempts SSE first (Accept: text/event-stream); the gateway
+    // is mocked to return a non-SSE 404 so the SDK falls back to polling
+    // /api/v1/contracts/:id. Sequence: list -> sse-probe(404) -> get(accepted)
+    // -> sse-probe(404) -> get(completed).
+    const sseFallback = () => ({
+      ok: false,
+      status: 404,
+      body: null,
+      headers: { get: () => null },
+      json: async () => ({ error: 'Not found' }),
+    } as unknown as Response);
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ contracts: [accepted] }),
       } as Response)
+      .mockResolvedValueOnce(sseFallback())
       .mockResolvedValueOnce({
         ok: true,
         json: async () => accepted,
@@ -1155,12 +1167,14 @@ describe('L402Agent', () => {
       role: 'buyer',
       action: 'confirm_or_dispute_delivery',
       pollIntervalMs: 1,
-      timeoutMs: 100,
+      timeoutMs: 200,
     });
     expect(next.status).toBe('completed');
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.example.com/api/v1/contracts');
-    expect(fetchMock.mock.calls[1][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2');
-    expect(fetchMock.mock.calls[2][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2');
+    // After the SSE probe, polling falls back to plain GET on the contract.
+    const polledUrls = fetchMock.mock.calls.slice(1).map(c => c[0]);
+    expect(polledUrls).toContain('https://api.example.com/api/v1/contracts/contract-loop-2');
+    expect(polledUrls).toContain('https://api.example.com/api/v1/contracts/contract-loop-2/events');
   });
 
   it('creates and verifies deterministic contract receipts', () => {

@@ -882,3 +882,75 @@ export interface AgentRegistration {
   lightning_address: string | null;
   balance_sats: number;
 }
+
+/**
+ * Event yielded by `watchContract`. The shape is intentionally permissive so
+ * that future server-side events (`state_change`, `action`, `dispute`, ...)
+ * can be added without bumping the type.
+ *
+ * `state_change` payloads may include optional context fields the gateway
+ * emits to describe the transition:
+ *   - `previous_status`: the status the contract was in before this event.
+ *   - `via`: the path that triggered the change (`buyer_confirmed`,
+ *     `seller_delivered`, `cron`, `webhook`, `arbitration`, ...).
+ *   - `reason`: human-readable note (e.g. dispute reason, expiry cause).
+ */
+export interface ContractEvent {
+  type: 'snapshot' | 'state_change' | 'action' | 'keepalive' | 'error';
+  contractId?: string;
+  /** Contract row for snapshot/state_change; action descriptor for action; null/undefined for keepalive; { message } for error. */
+  data: any;
+  timestamp: string;
+  /** Set when the event was synthesized from a polling fallback rather than the SSE stream. */
+  source?: 'sse' | 'poll';
+  /** Monotonic SSE event id from the gateway; used for reconnect replay via Last-Event-ID. */
+  event_id?: string;
+  /** Prior status — populated by the gateway on `state_change` frames. */
+  previous_status?: string;
+  /** Code path that produced the transition (e.g. `buyer_confirmed`, `cron`). */
+  via?: string;
+  /** Human-readable reason (e.g. dispute text, expiry cause). */
+  reason?: string;
+}
+
+/**
+ * Event yielded by `watchDeposit`.
+ *
+ * `state_change` payloads may include optional context fields the gateway
+ * emits to describe the transition:
+ *   - `previous_status`: the deposit's prior status.
+ *   - `via`: pipe that credited the deposit (`webhook`, `webhook_replay`,
+ *     `webhook_race`, `poll`, `cron`).
+ *   - `reason`: optional human-readable note.
+ */
+export interface DepositEvent {
+  type: 'snapshot' | 'state_change' | 'keepalive' | 'error';
+  paymentHash?: string;
+  data: any;
+  timestamp: string;
+  source?: 'sse' | 'poll';
+  event_id?: string;
+  previous_status?: string;
+  via?: string;
+  reason?: string;
+}
+
+export interface WatchOptions {
+  signal?: AbortSignal;
+  /** How often to poll when falling back to polling. Default mirrors the agent's payment poll interval. */
+  pollIntervalMs?: number;
+  /**
+   * Maximum number of consecutive reconnect attempts after a stream drops.
+   * After this many failures the generator yields an `error` event and ends.
+   * Defaults to 10. Set to 0 to disable reconnection entirely.
+   */
+  maxReconnectAttempts?: number;
+  /**
+   * Base delay (ms) for exponential backoff between reconnect attempts.
+   * Actual delay is min(maxReconnectDelayMs, baseDelay * 2^n) + jitter.
+   * Defaults to 1000.
+   */
+  baseReconnectDelayMs?: number;
+  /** Cap on backoff sleep between reconnect attempts. Defaults to 30000. */
+  maxReconnectDelayMs?: number;
+}

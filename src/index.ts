@@ -107,4 +107,7 @@ export type {
   ContractNextAction,
   ContractActionOptions,
   WaitForContractActionOptions,
+  ContractEvent,
+  DepositEvent,
+  WatchOptions,
 } from './types.js';
