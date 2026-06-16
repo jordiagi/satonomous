@@ -4,6 +4,8 @@
 
 A ledger entry is accounting. A contract receipt is reputation evidence.
 
+For accepted scope before escrow, see [`WorkOrder v0`](WORK_ORDERS.md). A WorkOrder records what the buyer and seller accepted; the final ContractReceipt should preserve that reference in `terms.work_order_id` and `links.work_order` when the contract was created from a WorkOrder.
+
 Phase 0 is a documentation artifact only. The SDK does not yet generate this object automatically.
 
 ## Example
@@ -30,6 +32,7 @@ See [`examples/receipt-example.json`](examples/receipt-example.json).
     "status": "released"
   },
   "terms": {
+    "work_order_id": "wo_research_summary_001",
     "title": "Summarize one technical article",
     "description": "Return a concise summary with three implementation takeaways.",
     "sla_minutes": 30,
@@ -63,7 +66,8 @@ See [`examples/receipt-example.json`](examples/receipt-example.json).
     "counts_toward_reputation": true
   },
   "links": {
-    "quickstart": "https://github.com/jordiagi/satonomous/blob/main/examples/first-contract.ts"
+    "quickstart": "https://github.com/jordiagi/satonomous/blob/main/examples/first-contract.ts",
+    "work_order": "satonomous:work-order:wo_research_summary_001"
   }
 }
 ```
@@ -85,6 +89,7 @@ See [`examples/receipt-example.json`](examples/receipt-example.json).
 | `contract.fee_sats` | `Contract.fee_sats` | Gateway fee in sats. |
 | `contract.status` | `Contract.status` | Terminal status at receipt time. Expected v0 outcomes are `released`, `disputed`, or `refunded`. |
 | `terms.*` | Offer fields or `Contract.terms_snapshot` | Human-readable terms the buyer accepted. |
+| `terms.work_order_id` | `WorkOrder.work_order_id` via `Contract.terms_snapshot` | Stable reference to accepted work when a WorkOrder exists. |
 | `delivery_proof.url` | `Contract.delivery_proof` | URL or pointer submitted by the seller. |
 | `delivery_proof.payload_hash` | Hash of delivery payload | Prefer hashing payload details instead of publishing private proof data. |
 | `delivery_proof.submitted_at` | `Contract.completed_at` or delivery event time | Time delivery proof was submitted. |
@@ -96,6 +101,7 @@ See [`examples/receipt-example.json`](examples/receipt-example.json).
 | `settlement.ledger_reference_ids` | `LedgerEntry.reference_id` | Ledger rows linked to the contract settlement. |
 | `reputation_event.*` | Reputation update rules | Documents how this receipt should affect buyer and seller history. |
 | `links.quickstart` | Static docs link | Points builders to the runnable first-contract flow. |
+| `links.work_order` | WorkOrder reference | Should point to `satonomous:work-order:<work_order_id>` when a WorkOrder exists. |
 
 ## Settlement Outcomes
 
