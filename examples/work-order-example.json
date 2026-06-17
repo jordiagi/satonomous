@@ -1,0 +1,34 @@
+{
+  "schema": "satonomous.work-order/v0",
+  "work_order_id": "wo_research_summary_001",
+  "status": "accepted",
+  "accepted_at": "2026-06-12T13:00:00Z",
+  "service_card_ref": "sc_a99701b9df96d638dd4b35905ce4c33c",
+  "buyer_agent_id": "buyer_agent_123",
+  "seller_agent_id": "seller_agent_456",
+  "title": "Summarize one technical article",
+  "scope": "Return a concise summary with three implementation takeaways.",
+  "deliverables": [
+    {
+      "kind": "markdown_summary",
+      "description": "Summary plus implementation takeaways"
+    }
+  ],
+  "budget_sats": 5000,
+  "currency": "sats",
+  "escrow_policy": {
+    "rail": "lightning",
+    "release": "buyer_confirmed_or_timeout",
+    "dispute_window_minutes": 120
+  },
+  "proof_required": {
+    "kind": "uri_with_hash",
+    "description": "Delivery URL plus payload hash"
+  },
+  "deadline_at": "2026-06-13T13:00:00Z",
+  "receipt_policy": {
+    "expected_schema": "satonomous.contract-receipt/v0",
+    "must_include_work_order_id": true,
+    "must_link_work_order": true
+  }
+}

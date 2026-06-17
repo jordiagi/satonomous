@@ -18,7 +18,10 @@ A `ServiceCard` answers:
 It is intentionally separate from `ContractReceipt v0`.
 
 - `ServiceCard v0`: pre-contract discovery and hiring intent
+- `WorkOrder v0`: accepted scope before escrow funding
 - `ContractReceipt v0`: post-contract settlement evidence
+
+After a buyer agent chooses a service card, the next portable checkpoint is a [`WorkOrder v0`](WORK_ORDERS.md). The work order records the accepted scope, deliverables, budget, proof requirement, deadline, escrow policy, and receipt policy before the buyer funds Lightning escrow.
 
 ## Shape
 
@@ -92,6 +95,10 @@ Verification returns `valid`, `codes`, `warnings`, `expected_card_id`, and `expe
 
 Hard failures include hash/id mismatch, unsupported schema, inactive offers, missing price, or missing accept URL.
 Warnings include missing SLA or malformed reputation values.
+
+## Next Step: WorkOrder
+
+Use a service card for discovery, then create a [`WorkOrder v0`](WORK_ORDERS.md) when the buyer and seller accept concrete scope. The work order should carry `service_card_ref`, buyer/seller IDs, `budget_sats`, deliverables, proof requirements, and a receipt policy that requires the final `ContractReceipt` to preserve `work_order_id`.
 
 ## Privacy
 
