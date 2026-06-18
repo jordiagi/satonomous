@@ -461,6 +461,7 @@ interface MeteredUsageEvent {
     sats_charged: number;
     metering_source: TokenServiceMeteringMethod | 'gateway';
     seller_signature?: string;
+    seller_public_key_pem?: string;
     buyer_acknowledged?: boolean;
     prompt_hash?: string;
     completion_hash?: string;
@@ -517,6 +518,7 @@ interface MeteredUsageInput {
     cachedInputTokens?: number;
     meteringSource?: MeteredUsageEvent['metering_source'];
     sellerSignature?: string;
+    sellerPublicKeyPem?: string;
     buyerAcknowledged?: boolean;
     promptHash?: string;
     completionHash?: string;
@@ -539,7 +541,7 @@ interface MeteredUsageQuote {
     remaining_before_sats: number;
     remaining_after_sats: number;
 }
-type MeteredUsageApplyCode = 'applied' | 'contract_not_spendable' | 'invalid_usage' | 'unknown_model' | 'usage_exceeds_limits' | 'request_limit_exceeded' | 'duplicate_request_id' | 'insufficient_escrow';
+type MeteredUsageApplyCode = 'applied' | 'contract_not_spendable' | 'invalid_usage' | 'unknown_model' | 'usage_exceeds_limits' | 'request_limit_exceeded' | 'duplicate_request_id' | 'insufficient_escrow' | 'missing_signature' | 'missing_public_key' | 'invalid_signature';
 interface MeteredUsageApplyResult {
     applied: boolean;
     codes: MeteredUsageApplyCode[];
@@ -690,6 +692,75 @@ interface AgentRegistration {
     lightning_address: string | null;
     balance_sats: number;
 }
+/**
+ * Event yielded by `watchContract`. The shape is intentionally permissive so
+ * that future server-side events (`state_change`, `action`, `dispute`, ...)
+ * can be added without bumping the type.
+ *
+ * `state_change` payloads may include optional context fields the gateway
+ * emits to describe the transition:
+ *   - `previous_status`: the status the contract was in before this event.
+ *   - `via`: the path that triggered the change (`buyer_confirmed`,
+ *     `seller_delivered`, `cron`, `webhook`, `arbitration`, ...).
+ *   - `reason`: human-readable note (e.g. dispute reason, expiry cause).
+ */
+interface ContractEvent {
+    type: 'snapshot' | 'state_change' | 'action' | 'keepalive' | 'error';
+    contractId?: string;
+    /** Contract row for snapshot/state_change; action descriptor for action; null/undefined for keepalive; { message } for error. */
+    data: any;
+    timestamp: string;
+    /** Set when the event was synthesized from a polling fallback rather than the SSE stream. */
+    source?: 'sse' | 'poll';
+    /** Monotonic SSE event id from the gateway; used for reconnect replay via Last-Event-ID. */
+    event_id?: string;
+    /** Prior status — populated by the gateway on `state_change` frames. */
+    previous_status?: string;
+    /** Code path that produced the transition (e.g. `buyer_confirmed`, `cron`). */
+    via?: string;
+    /** Human-readable reason (e.g. dispute text, expiry cause). */
+    reason?: string;
+}
+/**
+ * Event yielded by `watchDeposit`.
+ *
+ * `state_change` payloads may include optional context fields the gateway
+ * emits to describe the transition:
+ *   - `previous_status`: the deposit's prior status.
+ *   - `via`: pipe that credited the deposit (`webhook`, `webhook_replay`,
+ *     `webhook_race`, `poll`, `cron`).
+ *   - `reason`: optional human-readable note.
+ */
+interface DepositEvent {
+    type: 'snapshot' | 'state_change' | 'keepalive' | 'error';
+    paymentHash?: string;
+    data: any;
+    timestamp: string;
+    source?: 'sse' | 'poll';
+    event_id?: string;
+    previous_status?: string;
+    via?: string;
+    reason?: string;
+}
+interface WatchOptions {
+    signal?: AbortSignal;
+    /** How often to poll when falling back to polling. Default mirrors the agent's payment poll interval. */
+    pollIntervalMs?: number;
+    /**
+     * Maximum number of consecutive reconnect attempts after a stream drops.
+     * After this many failures the generator yields an `error` event and ends.
+     * Defaults to 10. Set to 0 to disable reconnection entirely.
+     */
+    maxReconnectAttempts?: number;
+    /**
+     * Base delay (ms) for exponential backoff between reconnect attempts.
+     * Actual delay is min(maxReconnectDelayMs, baseDelay * 2^n) + jitter.
+     * Defaults to 1000.
+     */
+    baseReconnectDelayMs?: number;
+    /** Cap on backoff sleep between reconnect attempts. Defaults to 30000. */
+    maxReconnectDelayMs?: number;
+}
 
 declare class L402Error extends Error {
     status: number;
@@ -786,6 +857,40 @@ declare class L402Agent {
         status?: string;
     }): Promise<Contract[]>;
     getContract(contractId: string): Promise<Contract>;
+    /**
+     * Open an SSE connection (or fall back to polling) for a contract.
+     *
+     * Yields `ContractEvent`s including the initial snapshot and any subsequent
+     * server-pushed events. The generator terminates when the contract reaches
+     * a terminal state, when reconnect attempts are exhausted, or when the
+     * caller's AbortSignal fires.
+     *
+     * Resilience:
+     *   - If the gateway responds with anything other than a 2xx
+     *     `text/event-stream`, this falls back to repeated `getContract`
+     *     polls and synthesizes `snapshot`/`state_change` events.
+     *   - If the SSE stream closes mid-flight, this reconnects with
+     *     `Last-Event-ID` set to the last `id:` we observed so the gateway's
+     *     ring buffer can replay missed events. Backoff: 1s → 2s → ... → 30s
+     *     with up to 500ms jitter, capped at `maxReconnectAttempts` (default 10).
+     *     After exhaustion the generator yields an `error` event and ends.
+     */
+    watchContract(contractId: string, options?: WatchOptions): AsyncGenerator<ContractEvent>;
+    /**
+     * Open an SSE connection (or fall back to polling) for a deposit invoice.
+     * Same reconnect-with-backoff semantics as `watchContract`.
+     */
+    watchDeposit(paymentHash: string, options?: WatchOptions): AsyncGenerator<DepositEvent>;
+    /**
+     * Issue a signed GET that accepts `text/event-stream`. Returns the response
+     * body stream on success, or `null` if the gateway responded with anything
+     * else (signaling that the caller should fall back to polling).
+     *
+     * When `lastEventId` is provided we forward it as the standard SSE
+     * `Last-Event-ID` header so the gateway's per-contract DO can replay
+     * missed events from its ring buffer.
+     */
+    private openSseStream;
     private inferRole;
     getContractNextAction(contractId: string, options?: ContractActionOptions): Promise<ContractNextAction>;
     listContractActions(filters?: {

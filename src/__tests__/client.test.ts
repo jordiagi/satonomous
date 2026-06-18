@@ -890,6 +890,13 @@ describe('L402Agent', () => {
         json: async () => ({ contracts: [accepted] }),
       } as Response)
       .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        body: null,
+        headers: { get: () => null },
+        json: async () => ({ error: 'Not found' }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
         ok: true,
         json: async () => accepted,
       } as Response)
@@ -913,8 +920,9 @@ describe('L402Agent', () => {
     });
     expect(next.status).toBe('completed');
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.example.com/api/v1/contracts');
-    expect(fetchMock.mock.calls[1][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2');
+    expect(fetchMock.mock.calls[1][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2/events');
     expect(fetchMock.mock.calls[2][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2');
+    expect(fetchMock.mock.calls[3][0]).toBe('https://api.example.com/api/v1/contracts/contract-loop-2');
   });
 
   it('creates and verifies deterministic contract receipts', () => {
