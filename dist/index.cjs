@@ -40,6 +40,9 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
+// src/client.ts
+var import_node_crypto4 = require("crypto");
+
 // src/receipts.ts
 var import_node_crypto = require("crypto");
 var RECEIPT_SCHEMA = "satonomous.contract-receipt/v0";
@@ -630,6 +633,180 @@ var L402Error = class extends Error {
     this.code = code;
   }
 };
+var TERMINAL_CONTRACT_STATUSES = /* @__PURE__ */ new Set([
+  "released",
+  "refunded",
+  "expired",
+  "settled"
+]);
+function isTerminalContractStatus(status) {
+  return !!status && TERMINAL_CONTRACT_STATUSES.has(status);
+}
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", onAbort);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+async function* parseSseFrames(stream, signal) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const onAbort = () => {
+    reader.cancel().catch(() => {
+    });
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    while (true) {
+      if (signal?.aborted) return;
+      const { value, done } = await reader.read();
+      if (done) {
+        if (buffer.trim().length > 0) {
+          const frame = parseSseBlock(buffer);
+          if (frame) yield frame;
+        }
+        return;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = indexOfDoubleNewline(buffer)) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + (buffer[idx] === "\r" ? 4 : 2));
+        const frame = parseSseBlock(raw);
+        if (frame) yield frame;
+      }
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      await reader.cancel();
+    } catch {
+    }
+  }
+}
+function indexOfDoubleNewline(s) {
+  const a = s.indexOf("\n\n");
+  const b = s.indexOf("\r\n\r\n");
+  if (a === -1) return b;
+  if (b === -1) return a;
+  return Math.min(a, b);
+}
+function parseSseBlock(block) {
+  const lines = block.split(/\r?\n/);
+  let event;
+  let id;
+  const dataParts = [];
+  let sawComment = false;
+  for (const line of lines) {
+    if (line === "") continue;
+    if (line.startsWith(":")) {
+      sawComment = true;
+      continue;
+    }
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? "" : line.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "event") event = value;
+    else if (field === "data") dataParts.push(value);
+    else if (field === "id") id = value;
+  }
+  if (dataParts.length === 0) {
+    if (sawComment) return { event: "keepalive", data: "", keepalive: true };
+    return null;
+  }
+  return { event, data: dataParts.join("\n"), id };
+}
+function frameToContractEvent(frame, contractId) {
+  if (frame.keepalive) {
+    return {
+      type: "keepalive",
+      contractId,
+      data: null,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      source: "sse"
+    };
+  }
+  let parsed = null;
+  if (frame.data) {
+    try {
+      parsed = JSON.parse(frame.data);
+    } catch {
+      parsed = frame.data;
+    }
+  }
+  const eventName = frame.event || "snapshot";
+  const type = eventName === "snapshot" || eventName === "state_change" || eventName === "action" ? eventName : "state_change";
+  const data = parsed?.data ?? parsed;
+  const ev = {
+    type,
+    contractId: parsed?.contractId ?? parsed?.data?.id ?? contractId,
+    data,
+    timestamp: parsed?.timestamp ?? (/* @__PURE__ */ new Date()).toISOString(),
+    source: "sse",
+    event_id: frame.id ?? (parsed?.event_id !== void 0 ? String(parsed.event_id) : void 0)
+  };
+  if (data && typeof data === "object") {
+    if (typeof data.previous_status === "string") ev.previous_status = data.previous_status;
+    if (typeof data.via === "string") ev.via = data.via;
+    if (typeof data.reason === "string") ev.reason = data.reason;
+  }
+  return ev;
+}
+function frameToDepositEvent(frame, paymentHash) {
+  if (frame.keepalive) {
+    return {
+      type: "keepalive",
+      paymentHash,
+      data: null,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      source: "sse"
+    };
+  }
+  let parsed = null;
+  if (frame.data) {
+    try {
+      parsed = JSON.parse(frame.data);
+    } catch {
+      parsed = frame.data;
+    }
+  }
+  const eventName = frame.event || "snapshot";
+  const type = eventName === "snapshot" || eventName === "state_change" ? eventName : "state_change";
+  const data = parsed?.data ?? parsed;
+  const ev = {
+    type,
+    paymentHash: parsed?.paymentHash ?? paymentHash,
+    data,
+    timestamp: parsed?.timestamp ?? (/* @__PURE__ */ new Date()).toISOString(),
+    source: "sse",
+    event_id: frame.id ?? (parsed?.event_id !== void 0 ? String(parsed.event_id) : void 0)
+  };
+  if (data && typeof data === "object") {
+    if (typeof data.previous_status === "string") ev.previous_status = data.previous_status;
+    if (typeof data.via === "string") ev.via = data.via;
+    if (typeof data.reason === "string") ev.reason = data.reason;
+  }
+  return ev;
+}
+function computeBackoffMs(attempt, baseMs, maxMs) {
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
+  const jitter = Math.floor(Math.random() * 500);
+  return exp + jitter;
+}
 var L402Agent = class {
   constructor(options) {
     if (!options.apiKey) {
@@ -645,18 +822,26 @@ var L402Agent = class {
   }
   async request(method, path, body, auth = true) {
     const url = `${this.apiUrl}${path}`;
+    const bodyString = body === void 0 ? "" : JSON.stringify(body);
     const headers = {
       "Content-Type": "application/json"
     };
     if (auth) {
+      const timestamp = Date.now().toString();
+      const signingPayload = `${method}
+${path}
+${timestamp}
+${bodyString}`;
       headers["X-L402-Key"] = this.apiKey;
+      headers["X-L402-Timestamp"] = timestamp;
+      headers["X-L402-Signature"] = (0, import_node_crypto4.createHmac)("sha256", this.apiKey).update(signingPayload).digest("hex");
     }
     const options = {
       method,
       headers
     };
-    if (body) {
-      options.body = JSON.stringify(body);
+    if (body !== void 0) {
+      options.body = bodyString;
     }
     const res = await fetch(url, options);
     if (!res.ok) {
@@ -785,14 +970,30 @@ var L402Agent = class {
     if (this.paymentTimeoutMs === 0) {
       return { status: "pending", amount_sats, paid_at: null };
     }
-    const deadline = Date.now() + this.paymentTimeoutMs;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, this.paymentPollIntervalMs));
-      const status = await this.checkDeposit(invoice.payment_hash);
-      if (status.status === "paid") return status;
-      if (status.status === "expired") {
-        throw new L402Error("Deposit invoice expired before payment", 408, "PAYMENT_EXPIRED");
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), this.paymentTimeoutMs);
+    try {
+      for await (const event of this.watchDeposit(invoice.payment_hash, { signal: ac.signal })) {
+        if (event.type === "keepalive") continue;
+        const data = event.data || {};
+        if (data.status === "paid") {
+          return {
+            status: "paid",
+            amount_sats: data.amount_sats ?? amount_sats,
+            paid_at: data.paid_at ?? (/* @__PURE__ */ new Date()).toISOString()
+          };
+        }
+        if (data.status === "expired") {
+          throw new L402Error("Deposit invoice expired before payment", 408, "PAYMENT_EXPIRED");
+        }
       }
+    } catch (err) {
+      if (err?.name === "AbortError") {
+      } else {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
     }
     throw new L402Error(
       `Payment not received within ${this.paymentTimeoutMs / 1e3}s. Invoice may still be valid \u2014 check with checkDeposit('${invoice.payment_hash}')`,
@@ -821,12 +1022,14 @@ var L402Agent = class {
   }
   // Offers
   async createOffer(params) {
-    const { sla_minutes, dispute_window_minutes, ...rest } = params;
     return this.request("POST", "/api/v1/offers", {
-      ...rest,
+      title: params.title,
+      description: params.description,
+      price_sats: params.price_sats,
+      service_type: params.service_type,
       terms: {
-        sla_minutes: sla_minutes ?? 30,
-        dispute_window_minutes: dispute_window_minutes ?? 1440
+        sla_minutes: params.sla_minutes ?? 30,
+        dispute_window_minutes: params.dispute_window_minutes ?? 1440
       }
     });
   }
@@ -919,6 +1122,218 @@ var L402Agent = class {
   async getContract(contractId) {
     return this.request("GET", `/api/v1/contracts/${contractId}`);
   }
+  /**
+   * Open an SSE connection (or fall back to polling) for a contract.
+   *
+   * Yields `ContractEvent`s including the initial snapshot and any subsequent
+   * server-pushed events. The generator terminates when the contract reaches
+   * a terminal state, when reconnect attempts are exhausted, or when the
+   * caller's AbortSignal fires.
+   *
+   * Resilience:
+   *   - If the gateway responds with anything other than a 2xx
+   *     `text/event-stream`, this falls back to repeated `getContract`
+   *     polls and synthesizes `snapshot`/`state_change` events.
+   *   - If the SSE stream closes mid-flight, this reconnects with
+   *     `Last-Event-ID` set to the last `id:` we observed so the gateway's
+   *     ring buffer can replay missed events. Backoff: 1s → 2s → ... → 30s
+   *     with up to 500ms jitter, capped at `maxReconnectAttempts` (default 10).
+   *     After exhaustion the generator yields an `error` event and ends.
+   */
+  async *watchContract(contractId, options = {}) {
+    const path = `/api/v1/contracts/${contractId}/events`;
+    const maxAttempts = options.maxReconnectAttempts ?? 10;
+    const baseDelay = options.baseReconnectDelayMs ?? 1e3;
+    const maxDelay = options.maxReconnectDelayMs ?? 3e4;
+    let lastEventId = null;
+    let attempt = 0;
+    while (!options.signal?.aborted) {
+      const stream = await this.openSseStream(path, options.signal, lastEventId);
+      if (!stream) {
+        const intervalMs = options.pollIntervalMs ?? this.paymentPollIntervalMs;
+        let last = null;
+        while (!options.signal?.aborted) {
+          const contract = await this.getContract(contractId);
+          const fingerprint = `${contract.status}:${contract.completed_at ?? ""}:${contract.released_at ?? ""}:${contract.disputed_at ?? ""}`;
+          const isFirst = last === null;
+          if (isFirst || fingerprint !== last) {
+            last = fingerprint;
+            yield {
+              type: isFirst ? "snapshot" : "state_change",
+              contractId: contract.id,
+              data: contract,
+              timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+              source: "poll"
+            };
+          }
+          if (isTerminalContractStatus(contract.status)) return;
+          await sleep(intervalMs, options.signal);
+        }
+        return;
+      }
+      let frameCount = 0;
+      let sawTerminal = false;
+      try {
+        for await (const frame of parseSseFrames(stream, options.signal)) {
+          frameCount++;
+          const event = frameToContractEvent(frame, contractId);
+          if (event) {
+            if (event.event_id) lastEventId = event.event_id;
+            yield event;
+            if ((event.type === "state_change" || event.type === "snapshot") && event.data && isTerminalContractStatus(event.data.status)) {
+              sawTerminal = true;
+              return;
+            }
+          }
+        }
+      } finally {
+        if (sawTerminal) {
+        }
+      }
+      if (options.signal?.aborted) return;
+      if (frameCount > 0) {
+        attempt = 0;
+      }
+      attempt++;
+      if (maxAttempts === 0 || attempt > maxAttempts) {
+        yield {
+          type: "error",
+          contractId,
+          data: { message: `SSE reconnect attempts exhausted (${attempt - 1}/${maxAttempts})` },
+          timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+          source: "sse"
+        };
+        return;
+      }
+      const delay = computeBackoffMs(attempt - 1, baseDelay, maxDelay);
+      try {
+        await sleep(delay, options.signal);
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        throw err;
+      }
+    }
+  }
+  /**
+   * Open an SSE connection (or fall back to polling) for a deposit invoice.
+   * Same reconnect-with-backoff semantics as `watchContract`.
+   */
+  async *watchDeposit(paymentHash, options = {}) {
+    const path = `/api/v1/wallet/deposit/${paymentHash}/events`;
+    const maxAttempts = options.maxReconnectAttempts ?? 10;
+    const baseDelay = options.baseReconnectDelayMs ?? 1e3;
+    const maxDelay = options.maxReconnectDelayMs ?? 3e4;
+    let lastEventId = null;
+    let attempt = 0;
+    while (!options.signal?.aborted) {
+      const stream = await this.openSseStream(path, options.signal, lastEventId);
+      if (!stream) {
+        const intervalMs = options.pollIntervalMs ?? this.paymentPollIntervalMs;
+        let lastStatus = null;
+        while (!options.signal?.aborted) {
+          const status = await this.checkDeposit(paymentHash);
+          const isFirst = lastStatus === null;
+          if (isFirst || status.status !== lastStatus) {
+            lastStatus = status.status;
+            yield {
+              type: isFirst ? "snapshot" : "state_change",
+              paymentHash,
+              data: status,
+              timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+              source: "poll"
+            };
+          }
+          if (status.status === "paid" || status.status === "expired") return;
+          await sleep(intervalMs, options.signal);
+        }
+        return;
+      }
+      let frameCount = 0;
+      let sawTerminal = false;
+      for await (const frame of parseSseFrames(stream, options.signal)) {
+        frameCount++;
+        const event = frameToDepositEvent(frame, paymentHash);
+        if (event) {
+          if (event.event_id) lastEventId = event.event_id;
+          yield event;
+          if (event.data && (event.data.status === "paid" || event.data.status === "expired")) {
+            sawTerminal = true;
+            return;
+          }
+        }
+      }
+      if (sawTerminal) return;
+      if (options.signal?.aborted) return;
+      if (frameCount > 0) attempt = 0;
+      attempt++;
+      if (maxAttempts === 0 || attempt > maxAttempts) {
+        yield {
+          type: "error",
+          paymentHash,
+          data: { message: `SSE reconnect attempts exhausted (${attempt - 1}/${maxAttempts})` },
+          timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+          source: "sse"
+        };
+        return;
+      }
+      const delay = computeBackoffMs(attempt - 1, baseDelay, maxDelay);
+      try {
+        await sleep(delay, options.signal);
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        throw err;
+      }
+    }
+  }
+  /**
+   * Issue a signed GET that accepts `text/event-stream`. Returns the response
+   * body stream on success, or `null` if the gateway responded with anything
+   * else (signaling that the caller should fall back to polling).
+   *
+   * When `lastEventId` is provided we forward it as the standard SSE
+   * `Last-Event-ID` header so the gateway's per-contract DO can replay
+   * missed events from its ring buffer.
+   */
+  async openSseStream(path, signal, lastEventId) {
+    const url = `${this.apiUrl}${path}`;
+    const timestamp = Date.now().toString();
+    const signingPayload = `GET
+${path}
+${timestamp}
+`;
+    const headers = {
+      "Accept": "text/event-stream",
+      "X-L402-Key": this.apiKey,
+      "X-L402-Timestamp": timestamp,
+      "X-L402-Signature": (0, import_node_crypto4.createHmac)("sha256", this.apiKey).update(signingPayload).digest("hex")
+    };
+    if (lastEventId) {
+      headers["Last-Event-ID"] = lastEventId;
+    }
+    let res;
+    try {
+      res = await fetch(url, { method: "GET", headers, signal });
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      return null;
+    }
+    if (!res.ok) {
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      return null;
+    }
+    const ct = res.headers?.get?.("Content-Type") || "";
+    if (!ct.toLowerCase().includes("text/event-stream") || !res.body) {
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      return null;
+    }
+    return res.body;
+  }
   async inferRole(contract) {
     try {
       const tenant = await this.getTenant();
@@ -945,14 +1360,26 @@ var L402Agent = class {
   async waitForContractAction(contractId, options = {}) {
     const timeoutMs = options.timeoutMs ?? 6e4;
     const pollIntervalMs = options.pollIntervalMs ?? 5e3;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() <= deadline) {
-      const next = await this.getContractNextAction(contractId, options);
-      if ((!options.action || next.action === options.action) && (!options.status || next.status === options.status)) {
-        return next;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      for await (const event of this.watchContract(contractId, {
+        signal: ac.signal,
+        pollIntervalMs
+      })) {
+        if (event.type === "keepalive" || !event.data) continue;
+        const contract = event.data;
+        const role = options.role ?? await this.inferRole(contract);
+        const next = getContractNextAction(contract, { ...options, role });
+        if ((!options.action || next.action === options.action) && (!options.status || next.status === options.status)) {
+          return next;
+        }
+        if (next.terminal && !options.action && !options.status) return next;
       }
-      if (next.terminal && !options.action && !options.status) return next;
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    } catch (err) {
+      if (err?.name !== "AbortError") throw err;
+    } finally {
+      clearTimeout(timer);
     }
     throw new L402Error(
       `Timed out waiting for contract ${contractId}${options.action ? ` action ${options.action}` : ""}${options.status ? ` status ${options.status}` : ""}`,
@@ -1026,7 +1453,7 @@ var L402Agent = class {
 };
 
 // src/token-service-cards.ts
-var import_node_crypto4 = require("crypto");
+var import_node_crypto5 = require("crypto");
 var TOKEN_SERVICE_CARD_SCHEMA = "satonomous.token-service-card/v0";
 function canonicalize4(value) {
   if (Array.isArray(value)) return value.map(canonicalize4);
@@ -1037,7 +1464,7 @@ function canonicalize4(value) {
 }
 function sha2564(value) {
   const json = JSON.stringify(canonicalize4(value));
-  return `sha256:${(0, import_node_crypto4.createHash)("sha256").update(json).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto5.createHash)("sha256").update(json).digest("hex")}`;
 }
 function tokenServiceCardBody(card) {
   const { card_id: _cardId, body_hash: _bodyHash, ...body } = card;
@@ -1145,7 +1572,7 @@ function verifyTokenServiceCard(card) {
 }
 
 // src/metered-escrow-contracts.ts
-var import_node_crypto5 = require("crypto");
+var import_node_crypto6 = require("crypto");
 var METERED_ESCROW_SCHEMA = "satonomous.metered-escrow-contract/v0";
 var USAGE_EVENT_SCHEMA = "satonomous.token-usage-event/v0";
 var SPENDABLE_STATUSES = /* @__PURE__ */ new Set(["funded", "active"]);
@@ -1159,7 +1586,7 @@ function canonicalize5(value) {
 }
 function sha2565(value) {
   const json = JSON.stringify(canonicalize5(value));
-  return `sha256:${(0, import_node_crypto5.createHash)("sha256").update(json).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto6.createHash)("sha256").update(json).digest("hex")}`;
 }
 function positiveInteger(value) {
   return Number.isInteger(value) && typeof value === "number" && value > 0;

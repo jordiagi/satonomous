@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type {
   L402AgentOptions,
   BalanceInfo,
@@ -28,6 +29,9 @@ import type {
   ContractNextAction,
   ContractRole,
   WaitForContractActionOptions,
+  ContractEvent,
+  DepositEvent,
+  WatchOptions,
 } from './types.js';
 import { createContractReceipt, verifyContractReceipt } from './receipts.js';
 import { createServiceCard, verifyServiceCard } from './service-cards.js';
@@ -45,6 +49,221 @@ export class L402Error extends Error {
     this.code = code;
   }
 }
+
+// ---------- SSE helpers ----------
+
+interface SseFrame {
+  event?: string;
+  data: string;
+  id?: string;
+}
+
+const TERMINAL_CONTRACT_STATUSES = new Set([
+  'released',
+  'refunded',
+  'expired',
+  'settled',
+]);
+
+function isTerminalContractStatus(status: string | undefined | null): boolean {
+  return !!status && TERMINAL_CONTRACT_STATUSES.has(status);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Parse a `text/event-stream` ReadableStream into SseFrame objects.
+ * Comment lines (starting with `:`) are surfaced as `keepalive` frames so
+ * callers can update last-seen timestamps. AbortSignal cancels the stream.
+ */
+async function* parseSseFrames(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal
+): AsyncGenerator<SseFrame & { keepalive?: boolean }> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (true) {
+      if (signal?.aborted) return;
+      const { value, done } = await reader.read();
+      if (done) {
+        if (buffer.trim().length > 0) {
+          const frame = parseSseBlock(buffer);
+          if (frame) yield frame;
+        }
+        return;
+      }
+      buffer += decoder.decode(value, { stream: true });
+
+      // SSE frames are delimited by a blank line.
+      let idx: number;
+      while ((idx = indexOfDoubleNewline(buffer)) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + (buffer[idx] === '\r' ? 4 : 2));
+        const frame = parseSseBlock(raw);
+        if (frame) yield frame;
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    try { await reader.cancel(); } catch { /* noop */ }
+  }
+}
+
+function indexOfDoubleNewline(s: string): number {
+  const a = s.indexOf('\n\n');
+  const b = s.indexOf('\r\n\r\n');
+  if (a === -1) return b;
+  if (b === -1) return a;
+  return Math.min(a, b);
+}
+
+function parseSseBlock(block: string): (SseFrame & { keepalive?: boolean }) | null {
+  const lines = block.split(/\r?\n/);
+  let event: string | undefined;
+  let id: string | undefined;
+  const dataParts: string[] = [];
+  let sawComment = false;
+
+  for (const line of lines) {
+    if (line === '') continue;
+    if (line.startsWith(':')) {
+      sawComment = true;
+      continue;
+    }
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+
+    if (field === 'event') event = value;
+    else if (field === 'data') dataParts.push(value);
+    else if (field === 'id') id = value;
+    // ignore retry/unknown for now
+  }
+
+  if (dataParts.length === 0) {
+    if (sawComment) return { event: 'keepalive', data: '', keepalive: true };
+    return null;
+  }
+  return { event, data: dataParts.join('\n'), id };
+}
+
+function frameToContractEvent(
+  frame: SseFrame & { keepalive?: boolean },
+  contractId: string
+): ContractEvent | null {
+  if (frame.keepalive) {
+    return {
+      type: 'keepalive',
+      contractId,
+      data: null,
+      timestamp: new Date().toISOString(),
+      source: 'sse',
+    };
+  }
+  let parsed: any = null;
+  if (frame.data) {
+    try { parsed = JSON.parse(frame.data); } catch { parsed = frame.data; }
+  }
+  const eventName = (frame.event || 'snapshot') as ContractEvent['type'];
+  const type: ContractEvent['type'] =
+    eventName === 'snapshot' || eventName === 'state_change' || eventName === 'action'
+      ? eventName
+      : 'state_change';
+  const data = parsed?.data ?? parsed;
+  const ev: ContractEvent = {
+    type,
+    contractId: parsed?.contractId ?? parsed?.data?.id ?? contractId,
+    data,
+    timestamp: parsed?.timestamp ?? new Date().toISOString(),
+    source: 'sse',
+    event_id: frame.id ?? (parsed?.event_id !== undefined ? String(parsed.event_id) : undefined),
+  };
+  // Lift optional state_change context fields out of `data` so callers can
+  // read them without reaching into the loosely-typed payload. The fields
+  // remain on `data` as well for backwards compatibility.
+  if (data && typeof data === 'object') {
+    if (typeof (data as any).previous_status === 'string') ev.previous_status = (data as any).previous_status;
+    if (typeof (data as any).via === 'string') ev.via = (data as any).via;
+    if (typeof (data as any).reason === 'string') ev.reason = (data as any).reason;
+  }
+  return ev;
+}
+
+function frameToDepositEvent(
+  frame: SseFrame & { keepalive?: boolean },
+  paymentHash: string
+): DepositEvent | null {
+  if (frame.keepalive) {
+    return {
+      type: 'keepalive',
+      paymentHash,
+      data: null,
+      timestamp: new Date().toISOString(),
+      source: 'sse',
+    };
+  }
+  let parsed: any = null;
+  if (frame.data) {
+    try { parsed = JSON.parse(frame.data); } catch { parsed = frame.data; }
+  }
+  const eventName = (frame.event || 'snapshot') as DepositEvent['type'];
+  const type: DepositEvent['type'] =
+    eventName === 'snapshot' || eventName === 'state_change' ? eventName : 'state_change';
+  const data = parsed?.data ?? parsed;
+  const ev: DepositEvent = {
+    type,
+    paymentHash: parsed?.paymentHash ?? paymentHash,
+    data,
+    timestamp: parsed?.timestamp ?? new Date().toISOString(),
+    source: 'sse',
+    event_id: frame.id ?? (parsed?.event_id !== undefined ? String(parsed.event_id) : undefined),
+  };
+  if (data && typeof data === 'object') {
+    if (typeof (data as any).previous_status === 'string') ev.previous_status = (data as any).previous_status;
+    if (typeof (data as any).via === 'string') ev.via = (data as any).via;
+    if (typeof (data as any).reason === 'string') ev.reason = (data as any).reason;
+  }
+  return ev;
+}
+
+/**
+ * Sleep with exponential backoff + jitter for SSE reconnects.
+ *
+ * delay = min(maxDelay, base * 2^attempt) + jitter(0..500)
+ */
+function computeBackoffMs(attempt: number, baseMs: number, maxMs: number): number {
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
+  const jitter = Math.floor(Math.random() * 500);
+  return exp + jitter;
+}
+
+// ---------- L402Agent ----------
 
 export class L402Agent {
   private apiKey: string;
@@ -71,19 +290,24 @@ export class L402Agent {
 
   private async request<T>(method: string, path: string, body?: any, auth = true): Promise<T> {
     const url = `${this.apiUrl}${path}`;
+    const bodyString = body === undefined ? '' : JSON.stringify(body);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
     if (auth) {
+      const timestamp = Date.now().toString();
+      const signingPayload = `${method}\n${path}\n${timestamp}\n${bodyString}`;
       headers['X-L402-Key'] = this.apiKey;
+      headers['X-L402-Timestamp'] = timestamp;
+      headers['X-L402-Signature'] = createHmac('sha256', this.apiKey).update(signingPayload).digest('hex');
     }
     const options: RequestInit = {
       method,
       headers,
     };
 
-    if (body) {
-      options.body = JSON.stringify(body);
+    if (body !== undefined) {
+      options.body = bodyString;
     }
 
     const res = await fetch(url, options);
@@ -247,14 +471,34 @@ export class L402Agent {
       return { status: 'pending', amount_sats, paid_at: null };
     }
 
-    const deadline = Date.now() + this.paymentTimeoutMs;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, this.paymentPollIntervalMs));
-      const status = await this.checkDeposit(invoice.payment_hash);
-      if (status.status === 'paid') return status;
-      if (status.status === 'expired') {
-        throw new L402Error('Deposit invoice expired before payment', 408, 'PAYMENT_EXPIRED');
+    // Backwards-compatible: internally we now consume watchDeposit, which
+    // uses SSE when the gateway supports it and falls back to polling when
+    // the endpoint 404s. Return shape is unchanged.
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), this.paymentTimeoutMs);
+    try {
+      for await (const event of this.watchDeposit(invoice.payment_hash, { signal: ac.signal })) {
+        if (event.type === 'keepalive') continue;
+        const data = event.data || {};
+        if (data.status === 'paid') {
+          return {
+            status: 'paid',
+            amount_sats: data.amount_sats ?? amount_sats,
+            paid_at: data.paid_at ?? new Date().toISOString(),
+          };
+        }
+        if (data.status === 'expired') {
+          throw new L402Error('Deposit invoice expired before payment', 408, 'PAYMENT_EXPIRED');
+        }
       }
+    } catch (err) {
+      if ((err as any)?.name === 'AbortError') {
+        // fall through to timeout error below
+      } else {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
     }
 
     throw new L402Error(
@@ -289,12 +533,14 @@ export class L402Agent {
 
   // Offers
   async createOffer(params: CreateOfferParams): Promise<Offer> {
-    const { sla_minutes, dispute_window_minutes, ...rest } = params;
     return this.request('POST', '/api/v1/offers', {
-      ...rest,
+      title: params.title,
+      description: params.description,
+      price_sats: params.price_sats,
+      service_type: params.service_type,
       terms: {
-        sla_minutes: sla_minutes ?? 30,
-        dispute_window_minutes: dispute_window_minutes ?? 1440,
+        sla_minutes: params.sla_minutes ?? 30,
+        dispute_window_minutes: params.dispute_window_minutes ?? 1440,
       },
     });
   }
@@ -401,6 +647,245 @@ export class L402Agent {
     return this.request('GET', `/api/v1/contracts/${contractId}`);
   }
 
+  /**
+   * Open an SSE connection (or fall back to polling) for a contract.
+   *
+   * Yields `ContractEvent`s including the initial snapshot and any subsequent
+   * server-pushed events. The generator terminates when the contract reaches
+   * a terminal state, when reconnect attempts are exhausted, or when the
+   * caller's AbortSignal fires.
+   *
+   * Resilience:
+   *   - If the gateway responds with anything other than a 2xx
+   *     `text/event-stream`, this falls back to repeated `getContract`
+   *     polls and synthesizes `snapshot`/`state_change` events.
+   *   - If the SSE stream closes mid-flight, this reconnects with
+   *     `Last-Event-ID` set to the last `id:` we observed so the gateway's
+   *     ring buffer can replay missed events. Backoff: 1s → 2s → ... → 30s
+   *     with up to 500ms jitter, capped at `maxReconnectAttempts` (default 10).
+   *     After exhaustion the generator yields an `error` event and ends.
+   */
+  async *watchContract(
+    contractId: string,
+    options: WatchOptions = {}
+  ): AsyncGenerator<ContractEvent> {
+    const path = `/api/v1/contracts/${contractId}/events`;
+    const maxAttempts = options.maxReconnectAttempts ?? 10;
+    const baseDelay = options.baseReconnectDelayMs ?? 1_000;
+    const maxDelay = options.maxReconnectDelayMs ?? 30_000;
+
+    let lastEventId: string | null = null;
+    let attempt = 0;
+
+    while (!options.signal?.aborted) {
+      const stream = await this.openSseStream(path, options.signal, lastEventId);
+
+      if (!stream) {
+        // Polling fallback. Yields a synthesized snapshot each tick until the
+        // contract reaches a terminal state or the signal aborts.
+        const intervalMs = options.pollIntervalMs ?? this.paymentPollIntervalMs;
+        let last: string | null = null;
+        while (!options.signal?.aborted) {
+          const contract = await this.getContract(contractId);
+          const fingerprint = `${contract.status}:${contract.completed_at ?? ''}:${contract.released_at ?? ''}:${contract.disputed_at ?? ''}`;
+          const isFirst = last === null;
+          if (isFirst || fingerprint !== last) {
+            last = fingerprint;
+            yield {
+              type: isFirst ? 'snapshot' : 'state_change',
+              contractId: contract.id,
+              data: contract,
+              timestamp: new Date().toISOString(),
+              source: 'poll',
+            };
+          }
+          if (isTerminalContractStatus(contract.status)) return;
+          await sleep(intervalMs, options.signal);
+        }
+        return;
+      }
+
+      let frameCount = 0;
+      let sawTerminal = false;
+      try {
+        for await (const frame of parseSseFrames(stream, options.signal)) {
+          frameCount++;
+          const event = frameToContractEvent(frame, contractId);
+          if (event) {
+            if (event.event_id) lastEventId = event.event_id;
+            yield event;
+            if (
+              (event.type === 'state_change' || event.type === 'snapshot') &&
+              event.data &&
+              isTerminalContractStatus(event.data.status)
+            ) {
+              sawTerminal = true;
+              return;
+            }
+          }
+        }
+      } finally {
+        if (sawTerminal) {
+          // already returned
+        }
+      }
+
+      // Stream ended without a terminal state. Either reconnect or give up.
+      if (options.signal?.aborted) return;
+      if (frameCount > 0) {
+        // Got useful frames, so reset attempt counter — this looked healthy.
+        attempt = 0;
+      }
+      attempt++;
+      if (maxAttempts === 0 || attempt > maxAttempts) {
+        yield {
+          type: 'error',
+          contractId,
+          data: { message: `SSE reconnect attempts exhausted (${attempt - 1}/${maxAttempts})` },
+          timestamp: new Date().toISOString(),
+          source: 'sse',
+        };
+        return;
+      }
+      const delay = computeBackoffMs(attempt - 1, baseDelay, maxDelay);
+      try {
+        await sleep(delay, options.signal);
+      } catch (err) {
+        if ((err as any)?.name === 'AbortError') return;
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Open an SSE connection (or fall back to polling) for a deposit invoice.
+   * Same reconnect-with-backoff semantics as `watchContract`.
+   */
+  async *watchDeposit(
+    paymentHash: string,
+    options: WatchOptions = {}
+  ): AsyncGenerator<DepositEvent> {
+    const path = `/api/v1/wallet/deposit/${paymentHash}/events`;
+    const maxAttempts = options.maxReconnectAttempts ?? 10;
+    const baseDelay = options.baseReconnectDelayMs ?? 1_000;
+    const maxDelay = options.maxReconnectDelayMs ?? 30_000;
+
+    let lastEventId: string | null = null;
+    let attempt = 0;
+
+    while (!options.signal?.aborted) {
+      const stream = await this.openSseStream(path, options.signal, lastEventId);
+
+      if (!stream) {
+        const intervalMs = options.pollIntervalMs ?? this.paymentPollIntervalMs;
+        let lastStatus: string | null = null;
+        while (!options.signal?.aborted) {
+          const status = await this.checkDeposit(paymentHash);
+          const isFirst = lastStatus === null;
+          if (isFirst || status.status !== lastStatus) {
+            lastStatus = status.status;
+            yield {
+              type: isFirst ? 'snapshot' : 'state_change',
+              paymentHash,
+              data: status,
+              timestamp: new Date().toISOString(),
+              source: 'poll',
+            };
+          }
+          if (status.status === 'paid' || status.status === 'expired') return;
+          await sleep(intervalMs, options.signal);
+        }
+        return;
+      }
+
+      let frameCount = 0;
+      let sawTerminal = false;
+      for await (const frame of parseSseFrames(stream, options.signal)) {
+        frameCount++;
+        const event = frameToDepositEvent(frame, paymentHash);
+        if (event) {
+          if (event.event_id) lastEventId = event.event_id;
+          yield event;
+          if (event.data && (event.data.status === 'paid' || event.data.status === 'expired')) {
+            sawTerminal = true;
+            return;
+          }
+        }
+      }
+      if (sawTerminal) return;
+
+      if (options.signal?.aborted) return;
+      if (frameCount > 0) attempt = 0;
+      attempt++;
+      if (maxAttempts === 0 || attempt > maxAttempts) {
+        yield {
+          type: 'error',
+          paymentHash,
+          data: { message: `SSE reconnect attempts exhausted (${attempt - 1}/${maxAttempts})` },
+          timestamp: new Date().toISOString(),
+          source: 'sse',
+        };
+        return;
+      }
+      const delay = computeBackoffMs(attempt - 1, baseDelay, maxDelay);
+      try {
+        await sleep(delay, options.signal);
+      } catch (err) {
+        if ((err as any)?.name === 'AbortError') return;
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Issue a signed GET that accepts `text/event-stream`. Returns the response
+   * body stream on success, or `null` if the gateway responded with anything
+   * else (signaling that the caller should fall back to polling).
+   *
+   * When `lastEventId` is provided we forward it as the standard SSE
+   * `Last-Event-ID` header so the gateway's per-contract DO can replay
+   * missed events from its ring buffer.
+   */
+  private async openSseStream(
+    path: string,
+    signal?: AbortSignal,
+    lastEventId?: string | null
+  ): Promise<ReadableStream<Uint8Array> | null> {
+    const url = `${this.apiUrl}${path}`;
+    const timestamp = Date.now().toString();
+    const signingPayload = `GET\n${path}\n${timestamp}\n`;
+    const headers: Record<string, string> = {
+      'Accept': 'text/event-stream',
+      'X-L402-Key': this.apiKey,
+      'X-L402-Timestamp': timestamp,
+      'X-L402-Signature': createHmac('sha256', this.apiKey).update(signingPayload).digest('hex'),
+    };
+    if (lastEventId) {
+      headers['Last-Event-ID'] = lastEventId;
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'GET', headers, signal });
+    } catch (err) {
+      // AbortError propagates; other network errors trigger fallback.
+      if ((err as any)?.name === 'AbortError') throw err;
+      return null;
+    }
+
+    if (!res.ok) {
+      // Drain body so the connection can be released, then fall back.
+      try { await res.body?.cancel(); } catch { /* noop */ }
+      return null;
+    }
+    const ct = res.headers?.get?.('Content-Type') || '';
+    if (!ct.toLowerCase().includes('text/event-stream') || !res.body) {
+      try { await res.body?.cancel(); } catch { /* noop */ }
+      return null;
+    }
+    return res.body;
+  }
+
   private async inferRole(contract: Contract): Promise<ContractRole> {
     try {
       const tenant = await this.getTenant();
@@ -440,18 +925,33 @@ export class L402Agent {
   ): Promise<ContractNextAction> {
     const timeoutMs = options.timeoutMs ?? 60_000;
     const pollIntervalMs = options.pollIntervalMs ?? 5_000;
-    const deadline = Date.now() + timeoutMs;
 
-    while (Date.now() <= deadline) {
-      const next = await this.getContractNextAction(contractId, options);
-      if (
-        (!options.action || next.action === options.action) &&
-        (!options.status || next.status === options.status)
-      ) {
-        return next;
+    // Consume the watcher stream (SSE when supported, polling otherwise) and
+    // evaluate the next-action helper on each emitted contract snapshot.
+    // Return shape is unchanged for backwards compat.
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      for await (const event of this.watchContract(contractId, {
+        signal: ac.signal,
+        pollIntervalMs,
+      })) {
+        if (event.type === 'keepalive' || !event.data) continue;
+        const contract = event.data as Contract;
+        const role = options.role ?? (await this.inferRole(contract));
+        const next = getContractNextAction(contract, { ...options, role });
+        if (
+          (!options.action || next.action === options.action) &&
+          (!options.status || next.status === options.status)
+        ) {
+          return next;
+        }
+        if (next.terminal && !options.action && !options.status) return next;
       }
-      if (next.terminal && !options.action && !options.status) return next;
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    } catch (err) {
+      if ((err as any)?.name !== 'AbortError') throw err;
+    } finally {
+      clearTimeout(timer);
     }
 
     throw new L402Error(
