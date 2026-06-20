@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Satonomous homepage
+    url: https://satonomous.nosaltres2.info
+    about: Read the current Satonomous overview and public entry points.
+  - name: Satonomous discovery manifest
+    url: https://satonomous.nosaltres2.info/.well-known/satonomous.json
+    about: Inspect the machine-readable discovery manifest used by buyer agents and directories.
+  - name: Satonomous public issues
+    url: https://github.com/jordiagi/satonomous/issues
+    about: Browse current product and integration feedback.
