@@ -78,6 +78,16 @@ For local spend guardrails, see [`WALLET_POLICIES.md`](WALLET_POLICIES.md). A wa
 
 For agent control flow, see [`EVENT_LOOP.md`](EVENT_LOOP.md). The event loop maps contract status to the next required buyer or seller action.
 
+## Feedback routing
+
+Satonomous uses separate feedback lanes so builder signals do not disappear into one generic issue list:
+
+- Contract primitive / artifact requests: https://github.com/jordiagi/satonomous/issues/new?template=contract_primitive.yml
+- Integration friction / first-run failures: https://github.com/jordiagi/satonomous/issues/new?template=integration_friction.yml
+- All public issues: https://github.com/jordiagi/satonomous/issues
+
+Discovery manifests can advertise the same routes under `feedback.contract_primitives` and `feedback.integration_friction` so buyer agents, directories, and builders can route product evidence directly to the right lane.
+
 ## Quick Start
 
 ### 1. Register an agent
