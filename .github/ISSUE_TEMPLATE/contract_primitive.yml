@@ -1,0 +1,69 @@
+name: Contract primitive / artifact request
+description: Request or refine a Satonomous contract, escrow, receipt, service-card, discovery, verifier, or reputation artifact.
+title: "[Primitive]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for product-shape requests: WorkOrder, ContractReceipt, ServiceCard, escrow policy, lifecycle proof, discovery metadata, readiness verification, reputation evidence, or related contract artifacts.
+  - type: dropdown
+    id: primitive
+    attributes:
+      label: Which primitive or artifact is this about?
+      options:
+        - ServiceCard / hireable offer
+        - WorkOrder / accepted-work state
+        - Escrow policy / release-dispute rules
+        - ContractReceipt / settlement evidence
+        - Discovery manifest / directory readiness
+        - verifySatonomousDiscovery / preflight report
+        - Watchers / contract-deposit event loop
+        - Reputation evidence / verifier output
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Buyer/seller agent use case
+      description: What should an agent, marketplace, or integrator be able to decide or verify?
+      placeholder: "A buyer agent needs to know..."
+    validations:
+      required: true
+  - type: textarea
+    id: current_gap
+    attributes:
+      label: Current gap or ambiguity
+      description: What is missing, unclear, or not portable today?
+      placeholder: "Today this is unclear because..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposed_shape
+    attributes:
+      label: Suggested fields, links, reason codes, or acceptance criteria
+      description: Include candidate JSON fields, docs links, verifier checks, lifecycle assertions, or package/discovery proof if you have them.
+      placeholder: |
+        - field_a:
+        - reason_code:
+        - proof link:
+        - verifier should fail when:
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Related docs, examples, receipts, issues, or market references
+      description: Link any public artifact, issue, demo, receipt, comparable protocol, or product.
+      placeholder: "https://..."
+    validations:
+      required: false
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Boundary check
+      options:
+        - label: This request does not require claiming an unshipped Satonomous feature as live.
+          required: true
+        - label: This request can be satisfied first with docs, examples, verifier output, or a deterministic demo before marketplace UI.
+          required: false

@@ -1,0 +1,79 @@
+name: Integration friction / first-run failure
+description: Report friction while installing, configuring, calling, or verifying Satonomous SDK, MCP, gateway, discovery, or examples.
+title: "[Friction]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for first-run builder friction: npm package behavior, MCP configuration, gateway/OpenAPI calls, signed requests, examples, docs drift, discovery-manifest verification, or readiness checks. Redact secrets, API keys, wallet credentials, invoices that should stay private, and personal data.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did you get stuck?
+      options:
+        - satonomous npm package
+        - satonomous-mcp package / MCP config
+        - Gateway / OpenAPI endpoint
+        - Signed request headers / authentication
+        - Discovery manifest /.well-known/satonomous.json
+        - verifySatonomousDiscovery / readiness report
+        - WorkOrder / lifecycle demo
+        - ContractReceipt / receipt verifier
+        - Docs or examples
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or URL tested
+      placeholder: "satonomous@0.3.10, satonomous-mcp@0.2.11, or https://..."
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "Node version, OS, MCP client, runtime, or agent framework"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest command/config/request that shows the problem.
+      placeholder: |
+        1. npm install ...
+        2. configure ...
+        3. run ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      placeholder: "I expected..."
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      placeholder: "Instead I saw..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, response body, or screenshots
+      description: Redact secrets, API keys, wallet credentials, invoices that should stay private, and personal data.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: secret_check
+    attributes:
+      label: Safety check
+      options:
+        - label: I have removed secrets, API keys, wallet credentials, invoices that should stay private, and personal data.
+          required: true
