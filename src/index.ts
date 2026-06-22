@@ -26,6 +26,15 @@
 
 export { L402Agent, L402Error } from './client.js';
 export { createContractReceipt, verifyContractReceipt } from './receipts.js';
+export { verifySatonomousDiscovery } from './discovery.js';
+export type {
+  SatonomousDiscoveryCheck,
+  SatonomousDiscoveryCheckStatus,
+  SatonomousDiscoveryFetchEvidence,
+  SatonomousDiscoveryReport,
+  SatonomousDiscoveryScore,
+  VerifySatonomousDiscoveryOptions,
+} from './discovery.js';
 export { createServiceCard, verifyServiceCard } from './service-cards.js';
 export { createTokenServiceCard, verifyTokenServiceCard } from './token-service-cards.js';
 export {
