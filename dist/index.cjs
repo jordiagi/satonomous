@@ -34,6 +34,7 @@ __export(index_exports, {
   quoteMeteredUsage: () => quoteMeteredUsage,
   verifyContractReceipt: () => verifyContractReceipt,
   verifyMeteredEscrowContract: () => verifyMeteredEscrowContract,
+  verifySatonomousDiscovery: () => verifySatonomousDiscovery,
   verifyServiceCard: () => verifyServiceCard,
   verifyTokenServiceCard: () => verifyTokenServiceCard,
   verifyWalletPolicy: () => verifyWalletPolicy
@@ -1452,6 +1453,216 @@ ${timestamp}
   }
 };
 
+// src/discovery.ts
+var DEFAULT_VERIFIER_UA = "satonomous-discovery-verifier/0.1 (+https://github.com/jordiagi/satonomous)";
+function normalizeManifestUrl(input) {
+  const url = new URL(input);
+  if (url.pathname.endsWith("/.well-known/satonomous.json")) return url.toString();
+  url.pathname = "/.well-known/satonomous.json";
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+function headerValue(headers, name) {
+  try {
+    return headers.get(name);
+  } catch {
+    return null;
+  }
+}
+function bodySample(text) {
+  return text.replace(/\s+/g, " ").trim().slice(0, 240);
+}
+function isRecord(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function add(checks, status, code, message, url, evidence) {
+  checks.push({ code, status, message, url, evidence });
+}
+function statusFromChecks(checks) {
+  if (checks.some((check) => check.status === "fail")) return "blocked";
+  if (checks.some((check) => check.status === "warn")) return "partial";
+  return "ready";
+}
+async function readText(response) {
+  try {
+    return await response.text();
+  } catch {
+    return "";
+  }
+}
+async function fetchText(fetchImpl, url, userAgent, signal) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      signal,
+      headers: {
+        "Accept": "application/json, text/plain;q=0.8, */*;q=0.1",
+        "User-Agent": userAgent
+      }
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      code: "manifest_unreachable",
+      evidence: {
+        url,
+        user_agent: userAgent,
+        body_sample: err?.message ? String(err.message).slice(0, 240) : String(err).slice(0, 240)
+      }
+    };
+  }
+  const text = await readText(response);
+  const evidence = {
+    url,
+    status: response.status,
+    content_type: headerValue(response.headers, "content-type"),
+    user_agent: userAgent,
+    body_sample: bodySample(text)
+  };
+  if (!response.ok) {
+    const sample = evidence.body_sample?.toLowerCase() ?? "";
+    const code = response.status === 403 && sample.includes("1010") ? "edge_bot_rule_blocked" : "manifest_unreachable";
+    return { ok: false, code, evidence };
+  }
+  return { ok: true, text, evidence };
+}
+function findOpenApiUrl(manifest) {
+  const candidates = [
+    manifest.openapi,
+    manifest.openapi_url,
+    manifest.gateway?.openapi,
+    manifest.gateway?.openapi_url,
+    manifest.developer?.gateway?.openapi,
+    manifest.developer?.gateway?.openapi_url,
+    manifest.links?.openapi
+  ];
+  return candidates.find((value) => typeof value === "string" && /^https?:\/\//.test(value));
+}
+function assertManifestShape(manifest, checks, manifestUrl) {
+  const primitives = isRecord(manifest.primitives) ? manifest.primitives : {};
+  const feedback = isRecord(manifest.feedback) ? manifest.feedback : {};
+  for (const primitive of ["service_cards", "work_orders", "contract_receipts"]) {
+    add(
+      checks,
+      primitives[primitive] ? "pass" : "fail",
+      primitives[primitive] ? `${primitive}_present` : "required_primitive_missing",
+      primitives[primitive] ? `Discovery advertises ${primitive}.` : `Discovery is missing required primitive ${primitive}.`,
+      manifestUrl
+    );
+  }
+  const hasWatcherPrimitive = Boolean(primitives.watchers || primitives.contract_event_loop);
+  add(
+    checks,
+    hasWatcherPrimitive ? "pass" : "warn",
+    hasWatcherPrimitive ? "watcher_primitive_present" : "watcher_primitive_missing",
+    hasWatcherPrimitive ? "Discovery advertises watcher/event-loop readiness." : "Discovery does not advertise watcher/event-loop readiness.",
+    manifestUrl
+  );
+  const hasSecurity = isRecord(manifest.security) && Object.keys(manifest.security).length > 0;
+  add(
+    checks,
+    hasSecurity ? "pass" : "warn",
+    hasSecurity ? "security_metadata_present" : "security_metadata_missing",
+    hasSecurity ? "Security metadata is present." : "Security metadata is missing or empty.",
+    manifestUrl
+  );
+  const hasFeedback = Boolean(feedback.issues || feedback.contract_primitives || feedback.integration_friction);
+  add(
+    checks,
+    hasFeedback ? "pass" : "warn",
+    hasFeedback ? "feedback_path_present" : "feedback_path_missing",
+    hasFeedback ? "Discovery exposes at least one feedback route." : "Discovery does not expose a usable feedback path.",
+    manifestUrl,
+    feedback
+  );
+}
+async function assertOpenApi(manifest, checks, fetchImpl, userAgent, signal) {
+  const openApiUrl = findOpenApiUrl(manifest);
+  if (!openApiUrl) {
+    add(checks, "warn", "openapi_url_missing", "Discovery does not expose a gateway OpenAPI URL.");
+    return;
+  }
+  const fetched = await fetchText(fetchImpl, openApiUrl, userAgent, signal);
+  if (!fetched.ok) {
+    add(checks, fetched.code === "edge_bot_rule_blocked" ? "fail" : "warn", fetched.code === "edge_bot_rule_blocked" ? "programmatic_fetch_blocked" : "openapi_unreachable", "OpenAPI fetch failed during programmatic verifier preflight.", openApiUrl, fetched.evidence);
+    return;
+  }
+  let openapi;
+  try {
+    openapi = JSON.parse(fetched.text);
+  } catch {
+    add(checks, "warn", "openapi_not_json", "OpenAPI URL resolved but did not parse as JSON.", openApiUrl, fetched.evidence);
+    return;
+  }
+  add(checks, "pass", "openapi_json_ok", "OpenAPI resolves and parses as JSON.", openApiUrl, {
+    ...fetched.evidence,
+    openapi: openapi.openapi
+  });
+  const paths = isRecord(openapi.paths) ? openapi.paths : {};
+  const hasContractEvents = Boolean(paths["/api/v1/contracts/{contract_id}/events"]);
+  const hasDepositEvents = Boolean(paths["/api/v1/wallet/deposit/{payment_hash}/events"]);
+  add(
+    checks,
+    hasContractEvents && hasDepositEvents ? "pass" : "warn",
+    hasContractEvents && hasDepositEvents ? "openapi_event_paths_present" : "openapi_event_paths_missing",
+    hasContractEvents && hasDepositEvents ? "OpenAPI advertises contract and deposit event paths." : "OpenAPI is missing one or more event/watch paths.",
+    openApiUrl,
+    { hasContractEvents, hasDepositEvents }
+  );
+}
+async function verifySatonomousDiscovery(inputUrl, options = {}) {
+  const manifest_url = normalizeManifestUrl(inputUrl);
+  const checked_at = options.checkedAt ?? (/* @__PURE__ */ new Date()).toISOString();
+  const checks = [];
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const userAgent = options.userAgent ?? DEFAULT_VERIFIER_UA;
+  if (!fetchImpl) {
+    add(checks, "fail", "fetch_unavailable", "No fetch implementation is available in this runtime.", manifest_url);
+    const score2 = statusFromChecks(checks);
+    return { valid: false, score: score2, manifest_url, checked_at, checks, warnings: [], errors: ["fetch_unavailable"] };
+  }
+  const fetched = await fetchText(fetchImpl, manifest_url, userAgent, options.signal);
+  if (!fetched.ok) {
+    add(checks, fetched.code === "edge_bot_rule_blocked" ? "fail" : "fail", fetched.code === "edge_bot_rule_blocked" ? "programmatic_fetch_blocked" : fetched.code, "Discovery manifest fetch failed during programmatic verifier preflight.", manifest_url, fetched.evidence);
+    const score2 = statusFromChecks(checks);
+    return {
+      valid: false,
+      score: score2,
+      manifest_url,
+      checked_at,
+      checks,
+      warnings: checks.filter((check) => check.status === "warn").map((check) => check.code),
+      errors: checks.filter((check) => check.status === "fail").map((check) => check.code)
+    };
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(fetched.text);
+  } catch {
+    add(checks, "fail", "manifest_not_json", "Discovery manifest resolved but did not parse as JSON.", manifest_url, fetched.evidence);
+    const score2 = statusFromChecks(checks);
+    return { valid: false, score: score2, manifest_url, checked_at, checks, warnings: [], errors: ["manifest_not_json"] };
+  }
+  if (!isRecord(manifest)) {
+    add(checks, "fail", "manifest_shape_invalid", "Discovery manifest parsed but was not a JSON object.", manifest_url, fetched.evidence);
+  } else {
+    add(checks, "pass", "manifest_json_ok", "Discovery manifest resolves and parses as JSON.", manifest_url, fetched.evidence);
+    assertManifestShape(manifest, checks, manifest_url);
+    if (!options.skipOpenApi) await assertOpenApi(manifest, checks, fetchImpl, userAgent, options.signal);
+  }
+  const score = statusFromChecks(checks);
+  return {
+    valid: score !== "blocked",
+    score,
+    manifest_url,
+    checked_at,
+    checks,
+    warnings: checks.filter((check) => check.status === "warn").map((check) => check.code),
+    errors: checks.filter((check) => check.status === "fail").map((check) => check.code)
+  };
+}
+
 // src/token-service-cards.ts
 var import_node_crypto5 = require("crypto");
 var TOKEN_SERVICE_CARD_SCHEMA = "satonomous.token-service-card/v0";
@@ -1892,6 +2103,7 @@ function verifyMeteredEscrowContract(contract) {
   quoteMeteredUsage,
   verifyContractReceipt,
   verifyMeteredEscrowContract,
+  verifySatonomousDiscovery,
   verifyServiceCard,
   verifyTokenServiceCard,
   verifyWalletPolicy

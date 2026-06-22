@@ -914,6 +914,45 @@ declare class L402Agent {
 declare function createContractReceipt(contract: Contract, ledgerEntries?: LedgerEntry[], options?: CreateContractReceiptOptions): ContractReceipt;
 declare function verifyContractReceipt(receipt: ContractReceipt): ContractReceiptVerificationResult;
 
+type SatonomousDiscoveryScore = 'ready' | 'partial' | 'blocked';
+type SatonomousDiscoveryCheckStatus = 'pass' | 'warn' | 'fail';
+interface SatonomousDiscoveryFetchEvidence {
+    url: string;
+    status?: number;
+    content_type?: string | null;
+    user_agent: string;
+    body_sample?: string;
+}
+interface SatonomousDiscoveryCheck {
+    code: string;
+    status: SatonomousDiscoveryCheckStatus;
+    message: string;
+    url?: string;
+    evidence?: unknown;
+}
+interface SatonomousDiscoveryReport {
+    valid: boolean;
+    score: SatonomousDiscoveryScore;
+    manifest_url: string;
+    checked_at: string;
+    checks: SatonomousDiscoveryCheck[];
+    warnings: string[];
+    errors: string[];
+}
+interface VerifySatonomousDiscoveryOptions {
+    /** User-Agent sent by the verifier. Defaults to an explicit SDK verifier UA. */
+    userAgent?: string;
+    /** Optional fetch override for tests, workers, or custom runtimes. */
+    fetch?: typeof fetch;
+    /** AbortSignal forwarded to verifier fetches. */
+    signal?: AbortSignal;
+    /** Skip OpenAPI fetch/content checks and only validate the discovery manifest. */
+    skipOpenApi?: boolean;
+    /** Timestamp override for deterministic tests. */
+    checkedAt?: string;
+}
+declare function verifySatonomousDiscovery(inputUrl: string, options?: VerifySatonomousDiscoveryOptions): Promise<SatonomousDiscoveryReport>;
+
 declare function createServiceCard(offer: Offer, reputation?: TenantReputation | null, options?: CreateServiceCardOptions): ServiceCard;
 declare function verifyServiceCard(card: ServiceCard): ServiceCardVerificationResult;
 
@@ -932,4 +971,4 @@ declare function evaluateWalletPolicy(policy: WalletPolicy, request: WalletPolic
 
 declare function getContractNextAction(contract: Contract, options?: ContractActionOptions): ContractNextAction;
 
-export { type AgentRegistration, type BalanceInfo, type BuyerReputationSummary, type Contract, type ContractActionOptions, type ContractNextAction, type ContractNextActionCode, type ContractReceipt, type ContractReceiptEvidenceRef, type ContractReceiptOutcome, type ContractReceiptVerificationCode, type ContractReceiptVerificationResult, type ContractRole, type CreateContractReceiptOptions, type CreateMeteredEscrowContractOptions, type CreateOfferParams, type CreateServiceCardOptions, type CreateTokenServiceCardOptions, type CreateWalletPolicyOptions, type DepositInvoice, type DepositStatus, type FundContractPolicyOptions, type FundResult, L402Agent, type L402AgentOptions, L402Error, type LedgerEntry, type ListOffersParams, type MeteredEscrowContract, type MeteredEscrowContractStatus, type MeteredEscrowVerificationCode, type MeteredEscrowVerificationResult, type MeteredUsageApplyCode, type MeteredUsageApplyResult, type MeteredUsageEvent, type MeteredUsageInput, type MeteredUsageQuote, type Offer, type OfferSellerReputation, type OfferSort, type PaymentNeededCallback, type ReputationLevel, type RoleReputation, type SellerReputationSummary, type ServiceCard, type ServiceCardSellerReputation, type ServiceCardVerificationCode, type ServiceCardVerificationResult, type TenantInfo, type TenantReputation, type TokenServiceAuthorizationBasis, type TokenServiceCard, type TokenServiceCardVerificationCode, type TokenServiceCardVerificationResult, type TokenServiceMeteringMethod, type TokenServiceModel, type TokenServicePricingUnit, type TokenServiceProviderDisclosure, type TokenServiceProviderType, type TokenServiceRetentionMode, type WaitForContractActionOptions, type WalletPolicy, type WalletPolicyContext, type WalletPolicyDecision, type WalletPolicyDecisionCode, type WalletPolicyDecisionKind, type WalletPolicySpendRequest, type WalletPolicyVerificationCode, type WalletPolicyVerificationResult, type WithdrawResult, applyMeteredUsage, closeMeteredEscrowContract, createContractReceipt, createMeteredEscrowContract, createServiceCard, createTokenServiceCard, createWalletPolicy, evaluateWalletPolicy, getContractNextAction, quoteMeteredUsage, verifyContractReceipt, verifyMeteredEscrowContract, verifyServiceCard, verifyTokenServiceCard, verifyWalletPolicy };
+export { type AgentRegistration, type BalanceInfo, type BuyerReputationSummary, type Contract, type ContractActionOptions, type ContractNextAction, type ContractNextActionCode, type ContractReceipt, type ContractReceiptEvidenceRef, type ContractReceiptOutcome, type ContractReceiptVerificationCode, type ContractReceiptVerificationResult, type ContractRole, type CreateContractReceiptOptions, type CreateMeteredEscrowContractOptions, type CreateOfferParams, type CreateServiceCardOptions, type CreateTokenServiceCardOptions, type CreateWalletPolicyOptions, type DepositInvoice, type DepositStatus, type FundContractPolicyOptions, type FundResult, L402Agent, type L402AgentOptions, L402Error, type LedgerEntry, type ListOffersParams, type MeteredEscrowContract, type MeteredEscrowContractStatus, type MeteredEscrowVerificationCode, type MeteredEscrowVerificationResult, type MeteredUsageApplyCode, type MeteredUsageApplyResult, type MeteredUsageEvent, type MeteredUsageInput, type MeteredUsageQuote, type Offer, type OfferSellerReputation, type OfferSort, type PaymentNeededCallback, type ReputationLevel, type RoleReputation, type SatonomousDiscoveryCheck, type SatonomousDiscoveryCheckStatus, type SatonomousDiscoveryFetchEvidence, type SatonomousDiscoveryReport, type SatonomousDiscoveryScore, type SellerReputationSummary, type ServiceCard, type ServiceCardSellerReputation, type ServiceCardVerificationCode, type ServiceCardVerificationResult, type TenantInfo, type TenantReputation, type TokenServiceAuthorizationBasis, type TokenServiceCard, type TokenServiceCardVerificationCode, type TokenServiceCardVerificationResult, type TokenServiceMeteringMethod, type TokenServiceModel, type TokenServicePricingUnit, type TokenServiceProviderDisclosure, type TokenServiceProviderType, type TokenServiceRetentionMode, type VerifySatonomousDiscoveryOptions, type WaitForContractActionOptions, type WalletPolicy, type WalletPolicyContext, type WalletPolicyDecision, type WalletPolicyDecisionCode, type WalletPolicyDecisionKind, type WalletPolicySpendRequest, type WalletPolicyVerificationCode, type WalletPolicyVerificationResult, type WithdrawResult, applyMeteredUsage, closeMeteredEscrowContract, createContractReceipt, createMeteredEscrowContract, createServiceCard, createTokenServiceCard, createWalletPolicy, evaluateWalletPolicy, getContractNextAction, quoteMeteredUsage, verifyContractReceipt, verifyMeteredEscrowContract, verifySatonomousDiscovery, verifyServiceCard, verifyTokenServiceCard, verifyWalletPolicy };
