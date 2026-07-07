@@ -1,6 +1,6 @@
 {
   "name": "satonomous",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "description": "TypeScript SDK for autonomous AI agents to earn and spend sats via Lightning escrow contracts.",
   "keywords": [
     "l402",
